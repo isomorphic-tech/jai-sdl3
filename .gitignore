@@ -7,4 +7,5 @@
 *.DS_Store
 
 tests/test
-tests/*dylibexternal/
+tests/*dylib
+external/
