@@ -1,6 +1,8 @@
 # jai-sdl3
 
-Jai bindings for [SDL3 v3.4.4](https://github.com/libsdl-org/SDL/releases/tag/release-3.4.4) using the Bindings Generator.
+Jai bindings for [SDL3 v3.4.22](https://github.com/libsdl-org/SDL/releases/tag/release-3.4.22) using the Bindings Generator.
+
+The bundled libraries and headers are built by `build.sh` from SDL's official sources at a pinned tag and commit, see [Building](#building).
 
 These bindings are 'pure', we don't add or change the interface to SDL3.
 
@@ -8,9 +10,9 @@ These bindings are 'pure', we don't add or change the interface to SDL3.
 
 Copy this into your modules folder, then:
 
-- **Windows**: Put the proper (x64/arm64) DLL next to your executable and make sure it's called `SDL3.dll`. Prebuilt DLLs [here](https://github.com/overlord-systems/jai-sdl3/releases/tag/v1.6_3.4.4).
+- **Windows**: Copy `windows/bin/x64/SDL3.dll` next to your executable. Only x64 is bundled.
 - **Linux**: By default uses the prebuilt x64 binary bundled in `linux/bin/x64/`. Pass `USE_SYSTEM_LIBRARY=true` to link against the system `libSDL3.so.0` instead. See the [Linux note](#linux-note) below for details on both options.
-- **MacOS**: Place the `x86/arm64` universal dynamic library (download from [here](https://github.com/overlord-systems/jai-sdl3/releases/tag/v1.6_3.4.4)) next to your executable and make sure its called `libSDL3.0.dylib` (thanks to @4iwen).
+- **MacOS**: Copy the universal x64 and arm64 library `macos/bin/arm64/libSDL3.0_dynamic.dylib` next to your executable as `libSDL3.0.dylib` (thanks to @4iwen).
 
 SDL supports a ton of platforms, so adding support for things like Android/iOS/etc should be possible.
 
@@ -75,44 +77,27 @@ Import SDL3 as follows:
 
 If you use this method you don't need to copy the library next to your executable using the "Copying the library..." snippet above.
 
-The bundled binary (SDL 3.4.4, built with `-O3 -DNDEBUG`) is a release build: optimized, no debug info, but **not stripped** (symbol table intact). To reduce size:
+The bundled `libSDL3.so` is built in an Ubuntu 22.04 container and needs glibc 2.34 or newer. It links only libc and libm and loads X11, Wayland, audio and the rest at runtime when they're installed.
 
-```sh
-strip --strip-unneeded linux/bin/x64/libSDL3.so
-```
+The file is named `libSDL3.so` (the *linker name*) because Jai's `#library` appends `.so`. At runtime the executable looks for the SONAME `libSDL3.so.0`, so copy it next to the executable under that name.
 
----
+## Building
 
-To rebuild it yourself from source (commands assume you are in the jai-sdl3 repo root):
+`build.sh` clones SDL at the pinned `SDL_TAG` into `external/`, checks it's at `SDL_COMMIT` and builds it with CMake into `.build/`. It copies the libraries into `<os>/bin/` and the headers into `include/`. Then `generate.jai` regenerates the bindings.
 
-```sh
-mkdir support && cd support
-curl -L https://github.com/libsdl-org/SDL/releases/download/release-3.4.4/SDL3-3.4.4.tar.gz \
-     -o SDL3-3.4.4.tar.gz
-tar xzf SDL3-3.4.4.tar.gz
-cmake -S SDL3-3.4.4 -B SDL3-3.4.4/build \
-      -DSDL_SHARED=ON -DSDL_STATIC=OFF -DCMAKE_BUILD_TYPE=Release -GNinja \
-      -DSDL_UDEV=OFF -DSDL_X11_XTEST=OFF -DSDL_X11_XSCRNSAVER=OFF
-ninja -C SDL3-3.4.4/build SDL3-shared
-cp SDL3-3.4.4/build/libSDL3.so.0.4.4 ../linux/bin/x64/libSDL3.so
-```
+| OS | Run | Needs |
+|---|---|---|
+| Windows x64 | `./build.sh` in Git Bash, then `jai generate.jai` | Git, CMake, Visual Studio 2022 |
+| macOS universal | `./build.sh`, then `jai generate.jai` | Git, CMake, Xcode command line tools |
+| Linux x64 | `JAI_COMPILER=/path/to/jai/compiler ./build.sh linux` from any OS | Git, Docker |
 
-The `OFF` flags disable optional X11/udev features not installed by default on many distros; remove them if you want full feature coverage.  The bundled file is named `libSDL3.so` (the *linker name*). The build process generates `libSDL3.so.0.4.4`; we store it as `libSDL3.so` because that is what Jai's `#library` directive resolves to (it appends `.so` automatically). At runtime the executable looks for the SONAME `libSDL3.so.0`; the build script copies the file next to the executable under that name.
+The Windows DLL links the C runtime statically so it needs no VC++ redistributable. It's a release build without debug symbols.
 
+On macOS the generator can't read symbols from a dylib, so `build.sh` also builds a static library that stays in `.build/macos-static` for the generator. Only the dylib ships.
 
-### Windows DLL Note
+The Linux build runs in a pinned `ubuntu:22.04` image with the packages SDL's Linux readme lists. With `JAI_COMPILER` set it mounts that folder and generates `linux/linux.jai` in the same container.
 
-The prebuilt `SDL3.dll` distributed with this module (and available on the releases page) is a **release build with no debug symbols** — no PDB file, no embedded DWARF, no CodeView data. It is safe to ship alongside your executable as-is. If you need a debug build (e.g. to step into SDL internals), build SDL3 from source with `-DCMAKE_BUILD_TYPE=Debug`.
-
-### MacOS Note
-
-On (some?) MacOS machines the generator **requires** a `.a` static library (it can't generate bindings from a dylib, we get weird errors), but compiling a jai program fails if we try to link to that same `.a` library.
-
-As such, we run the generator on the bundled `.a`, but the bindings link to the bundled `libSDL3.0_dynamic.dylib` and you are required to have `libSDL3.0.dylib` next to your executable.
-
-The reason we do this is to ensure jai uses the dynamic library when compiling. If we simply places `.a` and `.dylib` with the same name in one folder, jai will always pick the `.a` static library and compilation will fail.
-
-What the source of this mess is, and whether it will improve, is to be seen.
+To move to a new SDL release, update `SDL_TAG` and `SDL_COMMIT` in `build.sh` and rebuild on each OS.
 
 ## Callbacks API
 

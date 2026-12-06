@@ -63,7 +63,9 @@ EOF;
             opts.footer = FOOTER;
             opts.generate_library_declarations = false;
 
-            array_add(*opts.libraries, .{filename="libSDL3.so.0"});
+            // Find the symbols in the library build.sh bundles
+            array_add(*opts.library_search_paths, "linux/bin/x64");
+            array_add(*opts.libraries, .{filename="libSDL3"});
 
         } else #if OS == .MACOS {
 
@@ -74,17 +76,16 @@ EOF;
     libsdl3 :: #library "bin/arm64/libSDL3.0_dynamic"; // Universal binary
 EOF;
             // We have a universal binary
-            #if CPU == .ARM64 || CPU == .X64 {
-                array_add(*opts.library_search_paths, "macos/bin/arm64");
-            } else {
+            #if CPU != .ARM64 && CPU != .X64 {
                 assert(false, "the CPU % is currently unsupported. You might be able to add support for it though!", CPU);
             }
 
             opts.footer = FOOTER;
             opts.generate_library_declarations = false;
 
-            // We need the .a to bind but .dylib is used in runtime.
-            array_add(*opts.libraries, .{filename="libSDL3.0"});
+            // Find the symbols in the static library build.sh leaves in .build since the dylib ships for runtime
+            array_add(*opts.library_search_paths, ".build/macos-static");
+            array_add(*opts.libraries, .{filename="libSDL3"});
         } else {
             assert(false, "the OS % is currently unsupported. You might be able to add support for it though!", OS);
         }
@@ -133,6 +134,11 @@ sdl3_visitor :: (decl: *Declaration, parent_decl: *Declaration) -> Declaration_V
         type.type_of_enum = event_type_decl;
         type.size = event_type_decl.type.size;
         decl.type = type;
+    }
+
+    // Drop the padding's multiline comment since the generator writes it after a line comment
+    if parent_decl && parent_decl.name == "SDL_Event" && decl.name == "padding" {
+        decl.comment.text = "";
     }
 
     if parent_decl == null && decl.kind == .TYPEDEF {
