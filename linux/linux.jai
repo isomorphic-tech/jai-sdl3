@@ -431,6 +431,7 @@ SDLK_OPER :: 0x400000a1;
 SDLK_CLEARAGAIN :: 0x400000a2;
 SDLK_CRSEL :: 0x400000a3;
 SDLK_EXSEL :: 0x400000a4;
+SDLK_FRONT :: 0x400000a5;
 SDLK_KP_00 :: 0x400000b0;
 SDLK_KP_000 :: 0x400000b1;
 SDLK_THOUSANDSSEPARATOR :: 0x400000b2;
@@ -712,6 +713,8 @@ SDL_HINT_ANDROID_BLOCK_ON_PAUSE :: "SDL_ANDROID_BLOCK_ON_PAUSE";
 
 SDL_HINT_ANDROID_LOW_LATENCY_AUDIO :: "SDL_ANDROID_LOW_LATENCY_AUDIO";
 
+SDL_HINT_ANDROID_AAUDIO_INPUT_PRESET :: "SDL_ANDROID_AAUDIO_INPUT_PRESET";
+
 SDL_HINT_ANDROID_TRAP_BACK_BUTTON :: "SDL_ANDROID_TRAP_BACK_BUTTON";
 
 SDL_HINT_APP_ID :: "SDL_APP_ID";
@@ -783,6 +786,8 @@ SDL_HINT_EMSCRIPTEN_CANVAS_SELECTOR :: "SDL_EMSCRIPTEN_CANVAS_SELECTOR";
 SDL_HINT_EMSCRIPTEN_KEYBOARD_ELEMENT :: "SDL_EMSCRIPTEN_KEYBOARD_ELEMENT";
 
 SDL_HINT_ENABLE_SCREEN_KEYBOARD :: "SDL_ENABLE_SCREEN_KEYBOARD";
+
+SDL_HINT_ENABLE_STEAM_SCREEN_KEYBOARD :: "SDL_ENABLE_STEAM_SCREEN_KEYBOARD";
 
 SDL_HINT_EVDEV_DEVICES :: "SDL_EVDEV_DEVICES";
 
@@ -1080,6 +1085,8 @@ SDL_HINT_PS2_GS_PROGRESSIVE :: "SDL_PS2_GS_PROGRESSIVE";
 
 SDL_HINT_PS2_GS_MODE :: "SDL_PS2_GS_MODE";
 
+SDL_HINT_PS2_GS_COLOR_DEPTH :: "SDL_PS2_GS_COLOR_DEPTH";
+
 SDL_HINT_RPI_VIDEO_LAYER :: "SDL_RPI_VIDEO_LAYER";
 
 SDL_HINT_SCREENSAVER_INHIBIT_ACTIVITY_NAME :: "SDL_SCREENSAVER_INHIBIT_ACTIVITY_NAME";
@@ -1141,6 +1148,8 @@ SDL_HINT_VIDEO_WAYLAND_PREFER_LIBDECOR :: "SDL_VIDEO_WAYLAND_PREFER_LIBDECOR";
 SDL_HINT_VIDEO_WAYLAND_SCALE_TO_DISPLAY :: "SDL_VIDEO_WAYLAND_SCALE_TO_DISPLAY";
 
 SDL_HINT_VIDEO_WIN_D3DCOMPILER :: "SDL_VIDEO_WIN_D3DCOMPILER";
+
+SDL_HINT_VIDEO_X11_ENABLE_XSYNC_EXT :: "SDL_VIDEO_X11_ENABLE_XSYNC_EXT";
 
 SDL_HINT_VIDEO_X11_EXTERNAL_WINDOW_INPUT :: "SDL_VIDEO_X11_EXTERNAL_WINDOW_INPUT";
 
@@ -1398,7 +1407,7 @@ SDL_MAJOR_VERSION :: 3;
 
 SDL_MINOR_VERSION :: 4;
 
-SDL_MICRO_VERSION :: 4;
+SDL_MICRO_VERSION :: 22;
 
 /**
 * A signed 8-bit integer type.
@@ -10410,8 +10419,15 @@ SDL_GetAudioStreamDevice :: (stream: *SDL_AudioStream) -> SDL_AudioDeviceID #for
 /**
 * Create a new audio stream.
 *
-* \param src_spec the format details of the input audio.
-* \param dst_spec the format details of the output audio.
+* Note that `src_spec` or `dst_spec` may be NULL, but any attempts to
+* put or get data from an audio stream will fail until it has valid
+* specs assigned to both ends of the stream. Specs can be assigned later
+* through SDL_SetAudioStreamFormat(), or binding the stream to an audio
+* device (which will set the format of only the input or output,
+* depending on what kind of device the stream was bound to).
+*
+* \param src_spec the format details of the input audio. May be NULL.
+* \param dst_spec the format details of the output audio. May be NULL.
 * \returns a new audio stream on success or NULL on failure; call
 *          SDL_GetError() for more information.
 *
@@ -10489,6 +10505,9 @@ SDL_GetAudioStreamFormat :: (stream: *SDL_AudioStream, src_spec: *SDL_AudioSpec,
 * dst_spec for playback devices). Attempts to make a change to this side will
 * be ignored, but this will not report an error. The other side's format can
 * be changed.
+*
+* `src_spec` and `dst_spec` may each be NULL; a NULL spec signals not to
+* change the current format for that side of the stream.
 *
 * \param stream the stream the format is being changed.
 * \param src_spec the new format of the audio input; if NULL, it is not
@@ -11141,6 +11160,16 @@ SDL_AudioStreamDevicePaused :: (stream: *SDL_AudioStream) -> bool #foreign libsd
 * As this is just a wrapper over SDL_LockMutex for an internal lock; it has
 * all the same attributes (recursive locks are allowed, etc).
 *
+* Note that when the stream's callback runs, SDL is holding both an internal
+* mutex for the audio device and the stream's lock, in that order. Which is
+* to say: while this function can protect arbitrary data, calling into some
+* SDL audio functions while holding this lock may cause a deadlock--the app
+* holds this lock, and then calls into something that wants to obtain the
+* device lock, in the opposite order that SDL's audio thread obtained them.
+* Therefore, best practice is to use this function to protect simple app data
+* against the audio callback, and be careful about what SDL functions one
+* calls while locked outside of the callback.
+*
 * \param stream the audio stream to lock.
 * \returns true on success or false on failure; call SDL_GetError() for more
 *          information.
@@ -11191,6 +11220,8 @@ SDL_UnlockAudioStream :: (stream: *SDL_AudioStream) -> bool #foreign libsdl3;
 * adding/reading data on demand, and the app will often put/get data as
 * appropriate, but the system goes on with the data currently available to it
 * if this callback does nothing.
+*
+* Do not call SDL_DestroyAudioStream() on `stream` during this callback.
 *
 * \param stream the SDL audio stream associated with this callback.
 * \param additional_amount the amount of data, in bytes, that is needed right
@@ -11494,6 +11525,11 @@ SDL_SetAudioPostmixCallback :: (devid: SDL_AudioDeviceID, callback: SDL_AudioPos
 * A-law and mu-law (8 bits). Other formats are currently unsupported and
 * cause an error.
 *
+* This is designed as a convenience function for loading audio from trusted
+* sources. Crashes or other issues with invalid content should not be
+* considered security issues. If you want to load arbitrary audio you should
+* use an audio loading library designed with security in mind.
+*
 * If this function succeeds, the return value is zero and the pointer to the
 * audio data allocated by the function is written to `audio_buf` and its
 * length in bytes to `audio_len`. The SDL_AudioSpec members `freq`,
@@ -11564,6 +11600,11 @@ SDL_LoadWAV_IO :: (src: *SDL_IOStream, closeio: bool, spec: *SDL_AudioSpec, audi
 
 /**
 * Loads a WAV from a file path.
+*
+* This is designed as a convenience function for loading audio from trusted
+* sources. Crashes or other issues with invalid content should not be
+* considered security issues. If you want to load arbitrary audio you should
+* use an audio loading library designed with security in mind.
 *
 * This is a convenience function that is effectively the same as:
 *
@@ -13565,6 +13606,11 @@ SDL_UnlockSurface :: (surface: *SDL_Surface) -> void #foreign libsdl3;
 /**
 * Load a BMP or PNG image from a seekable SDL data stream.
 *
+* This is designed as a convenience function for loading images from trusted
+* sources. Crashes or other issues with invalid content should not be
+* considered security issues. If you want to load arbitrary images you should
+* use an image loading library designed with security in mind.
+*
 * The new surface should be freed with SDL_DestroySurface(). Not doing so
 * will result in a memory leak.
 *
@@ -13586,6 +13632,11 @@ SDL_LoadSurface_IO :: (src: *SDL_IOStream, closeio: bool) -> *SDL_Surface #forei
 /**
 * Load a BMP or PNG image from a file.
 *
+* This is designed as a convenience function for loading images from trusted
+* sources. Crashes or other issues with invalid content should not be
+* considered security issues. If you want to load arbitrary images you should
+* use an image loading library designed with security in mind.
+*
 * The new surface should be freed with SDL_DestroySurface(). Not doing so
 * will result in a memory leak.
 *
@@ -13604,6 +13655,11 @@ SDL_LoadSurface :: (file: *u8) -> *SDL_Surface #foreign libsdl3;
 
 /**
 * Load a BMP image from a seekable SDL data stream.
+*
+* This is designed as a convenience function for loading images from trusted
+* sources. Crashes or other issues with invalid content should not be
+* considered security issues. If you want to load arbitrary images you should
+* use an image loading library designed with security in mind.
 *
 * The new surface should be freed with SDL_DestroySurface(). Not doing so
 * will result in a memory leak.
@@ -13626,6 +13682,11 @@ SDL_LoadBMP_IO :: (src: *SDL_IOStream, closeio: bool) -> *SDL_Surface #foreign l
 
 /**
 * Load a BMP image from a file.
+*
+* This is designed as a convenience function for loading images from trusted
+* sources. Crashes or other issues with invalid content should not be
+* considered security issues. If you want to load arbitrary images you should
+* use an image loading library designed with security in mind.
 *
 * The new surface should be freed with SDL_DestroySurface(). Not doing so
 * will result in a memory leak.
@@ -13697,9 +13758,10 @@ SDL_SaveBMP :: (surface: *SDL_Surface, file: *u8) -> bool #foreign libsdl3;
 /**
 * Load a PNG image from a seekable SDL data stream.
 *
-* This is intended as a convenience function for loading images from trusted
-* sources. If you want to load arbitrary images you should use libpng or
-* another image loading library designed with security in mind.
+* This is designed as a convenience function for loading images from trusted
+* sources. Crashes or other issues with invalid content should not be
+* considered security issues. If you want to load arbitrary images you should
+* use libpng or another image loading library designed with security in mind.
 *
 * The new surface should be freed with SDL_DestroySurface(). Not doing so
 * will result in a memory leak.
@@ -13723,9 +13785,10 @@ SDL_LoadPNG_IO :: (src: *SDL_IOStream, closeio: bool) -> *SDL_Surface #foreign l
 /**
 * Load a PNG image from a file.
 *
-* This is intended as a convenience function for loading images from trusted
-* sources. If you want to load arbitrary images you should use libpng or
-* another image loading library designed with security in mind.
+* This is designed as a convenience function for loading images from trusted
+* sources. Crashes or other issues with invalid content should not be
+* considered security issues. If you want to load arbitrary images you should
+* use libpng or another image loading library designed with security in mind.
 *
 * The new surface should be freed with SDL_DestroySurface(). Not doing so
 * will result in a memory leak.
@@ -16730,6 +16793,14 @@ SDL_GetWindows :: (count: *s32) -> **SDL_Window #foreign libsdl3;
 * If SDL_WINDOW_METAL is specified on an OS that does not support Metal,
 * SDL_CreateWindow() will fail.
 *
+* If SDL_WINDOW_TRANSPARENT is specified, the window contents are composited
+* with the desktop using premultiplied alpha, so the color channels must
+* already be multiplied by alpha. For example, white at 50% opacity is
+* (128, 128, 128, 128), not (255, 255, 255, 128). With SDL_Renderer, clearing
+* to transparent black and drawing with SDL_BLENDMODE_BLEND produces
+* premultiplied output, but colors written with SDL_BLENDMODE_NONE or used
+* with SDL_RenderClear() must be premultiplied by the application.
+*
 * If you intend to use this window with an SDL_Renderer, you should use
 * SDL_CreateWindowAndRenderer() instead of this function, to avoid window
 * flicker.
@@ -18640,7 +18711,8 @@ SDL_GL_LoadLibrary :: (path: *u8) -> bool #foreign libsdl3;
 * \returns a pointer to the named OpenGL function. The returned pointer
 *          should be cast to the appropriate function signature.
 *
-* \threadsafety This function should only be called on the main thread.
+* \threadsafety It is safe to call this function from any thread (as long as
+*               a unique GL context was made current for that thread).
 *
 * \since This function is available since SDL 3.2.0.
 *
@@ -18661,7 +18733,8 @@ SDL_GL_GetProcAddress :: (proc: *u8) -> SDL_FunctionPointer #foreign libsdl3;
 * \returns a pointer to the named EGL function. The returned pointer should
 *          be cast to the appropriate function signature.
 *
-* \threadsafety This function should only be called on the main thread.
+* \threadsafety It is safe to call this function from any thread (as long as
+*               a unique GL context was made current for that thread).
 *
 * \since This function is available since SDL 3.2.0.
 *
@@ -18697,7 +18770,8 @@ SDL_GL_UnloadLibrary :: () -> void #foreign libsdl3;
 * \param extension the name of the extension to check.
 * \returns true if the extension is supported, false otherwise.
 *
-* \threadsafety This function should only be called on the main thread.
+* \threadsafety It is safe to call this function from any thread (as long as
+*               a unique GL context was made current for that thread).
 *
 * \since This function is available since SDL 3.2.0.
 */
@@ -18706,7 +18780,11 @@ SDL_GL_ExtensionSupported :: (extension: *u8) -> bool #foreign libsdl3;
 /**
 * Reset all previously set OpenGL context attributes to their default values.
 *
-* \threadsafety This function should only be called on the main thread.
+* SDL's GL attributes are global state, and while you can use related
+* functions from any thread, you should only use them to prepare a single GL
+* context at a time.
+*
+* \threadsafety It is safe to call this function from any thread.
 *
 * \since This function is available since SDL 3.2.0.
 *
@@ -18716,19 +18794,23 @@ SDL_GL_ExtensionSupported :: (extension: *u8) -> bool #foreign libsdl3;
 SDL_GL_ResetAttributes :: () -> void #foreign libsdl3;
 
 /**
-* Set an OpenGL window attribute before window creation.
+* Set an OpenGL window attribute before context creation.
 *
 * This function sets the OpenGL attribute `attr` to `value`. The requested
-* attributes should be set before creating an OpenGL window. You should use
+* attributes should be set before creating an OpenGL context. You should use
 * SDL_GL_GetAttribute() to check the values after creating the OpenGL
 * context, since the values obtained can differ from the requested ones.
+*
+* SDL's GL attributes are global state, and while you can use related
+* functions from any thread, you should only use them to prepare a single GL
+* context at a time.
 *
 * \param attr an enum value specifying the OpenGL attribute to set.
 * \param value the desired value for the attribute.
 * \returns true on success or false on failure; call SDL_GetError() for more
 *          information.
 *
-* \threadsafety This function should only be called on the main thread.
+* \threadsafety It is safe to call this function from any thread.
 *
 * \since This function is available since SDL 3.2.0.
 *
@@ -18741,13 +18823,16 @@ SDL_GL_SetAttribute :: (attr: SDL_GLAttr, value: s32) -> bool #foreign libsdl3;
 /**
 * Get the actual value for an attribute from the current context.
 *
-* \param attr an SDL_GLAttr enum value specifying the OpenGL attribute to
-*             get.
+* SDL's GL attributes are global state, and while you can use related
+* functions from any thread, you should only use them to prepare a single GL
+* context at a time.
+*
+* \param attr the OpenGL attribute to query.
 * \param value a pointer filled in with the current value of `attr`.
 * \returns true on success or false on failure; call SDL_GetError() for more
 *          information.
 *
-* \threadsafety This function should only be called on the main thread.
+* \threadsafety It is safe to call this function from any thread.
 *
 * \since This function is available since SDL 3.2.0.
 *
@@ -18787,7 +18872,14 @@ SDL_GL_GetAttribute :: (attr: SDL_GLAttr, value: *s32) -> bool #foreign libsdl3;
 SDL_GL_CreateContext :: (window: *SDL_Window) -> SDL_GLContext #foreign libsdl3;
 
 /**
-* Set up an OpenGL context for rendering into an OpenGL window.
+* Set the currently-active OpenGL context.
+*
+* This function makes a GL context "current," in all the ways that term
+* implies in OpenGL.
+*
+* This is a per-thread state that specifies what context future calls into
+* OpenGL will operate on. Beyond context creation work, you must have a
+* current context for the thread before attempting to use OpenGL in any way.
 *
 * The context must have been created with a compatible window.
 *
@@ -18796,7 +18888,8 @@ SDL_GL_CreateContext :: (window: *SDL_Window) -> SDL_GLContext #foreign libsdl3;
 * \returns true on success or false on failure; call SDL_GetError() for more
 *          information.
 *
-* \threadsafety This function should only be called on the main thread.
+* \threadsafety It is safe to call this function from any thread (as long as
+*               a unique GL context was created for that thread).
 *
 * \since This function is available since SDL 3.2.0.
 *
@@ -18810,7 +18903,7 @@ SDL_GL_MakeCurrent :: (window: *SDL_Window, _context: SDL_GLContext) -> bool #fo
 * \returns the currently active OpenGL window on success or NULL on failure;
 *          call SDL_GetError() for more information.
 *
-* \threadsafety This function should only be called on the main thread.
+* \threadsafety It is safe to call this function from any thread.
 *
 * \since This function is available since SDL 3.2.0.
 */
@@ -18822,7 +18915,7 @@ SDL_GL_GetCurrentWindow :: () -> *SDL_Window #foreign libsdl3;
 * \returns the currently active OpenGL context or NULL on failure; call
 *          SDL_GetError() for more information.
 *
-* \threadsafety This function should only be called on the main thread.
+* \threadsafety It is safe to call this function from any thread.
 *
 * \since This function is available since SDL 3.2.0.
 *
@@ -18836,7 +18929,7 @@ SDL_GL_GetCurrentContext :: () -> SDL_GLContext #foreign libsdl3;
 * \returns the currently active EGL display or NULL on failure; call
 *          SDL_GetError() for more information.
 *
-* \threadsafety This function should only be called on the main thread.
+* \threadsafety It is safe to call this function from any thread.
 *
 * \since This function is available since SDL 3.2.0.
 */
@@ -18848,7 +18941,7 @@ SDL_EGL_GetCurrentDisplay :: () -> SDL_EGLDisplay #foreign libsdl3;
 * \returns the currently active EGL config or NULL on failure; call
 *          SDL_GetError() for more information.
 *
-* \threadsafety This function should only be called on the main thread.
+* \threadsafety It is safe to call this function from any thread.
 *
 * \since This function is available since SDL 3.2.0.
 */
@@ -18857,11 +18950,13 @@ SDL_EGL_GetCurrentConfig :: () -> SDL_EGLConfig #foreign libsdl3;
 /**
 * Get the EGL surface associated with the window.
 *
+* This operates on the current GL context for the calling thread.
+*
 * \param window the window to query.
 * \returns the EGLSurface pointer associated with the window, or NULL on
 *          failure.
 *
-* \threadsafety This function should only be called on the main thread.
+* \threadsafety It is safe to call this function from any thread.
 *
 * \since This function is available since SDL 3.2.0.
 */
@@ -18875,6 +18970,10 @@ SDL_EGL_GetWindowSurface :: (window: *SDL_Window) -> SDL_EGLSurface #foreign lib
 *
 * NOTE: These callback pointers will be reset after SDL_GL_ResetAttributes.
 *
+* Note that this is global state, and while you can use related functions
+* from any thread, you should only use them to prepare a single GL context at
+* a time.
+*
 * \param platformAttribCallback callback for attributes to pass to
 *                               eglGetPlatformDisplay. May be NULL.
 * \param surfaceAttribCallback callback for attributes to pass to
@@ -18883,7 +18982,7 @@ SDL_EGL_GetWindowSurface :: (window: *SDL_Window) -> SDL_EGLSurface #foreign lib
 *                              eglCreateContext. May be NULL.
 * \param userdata a pointer that is passed to the callbacks.
 *
-* \threadsafety This function should only be called on the main thread.
+* \threadsafety It is safe to call this function from any thread.
 *
 * \since This function is available since SDL 3.2.0.
 */
@@ -18912,7 +19011,8 @@ SDL_EGL_SetAttributeCallbacks :: (platformAttribCallback: SDL_EGLAttribArrayCall
 * \returns true on success or false on failure; call SDL_GetError() for more
 *          information.
 *
-* \threadsafety This function should only be called on the main thread.
+* \threadsafety It is safe to call this function from any thread (as long as
+*               a unique GL context was made current for that thread).
 *
 * \since This function is available since SDL 3.2.0.
 *
@@ -18933,7 +19033,8 @@ SDL_GL_SetSwapInterval :: (interval: s32) -> bool #foreign libsdl3;
 * \returns true on success or false on failure; call SDL_GetError() for more
 *          information.
 *
-* \threadsafety This function should only be called on the main thread.
+* \threadsafety It is safe to call this function from any thread (as long as
+*               a unique GL context was made current for that thread).
 *
 * \since This function is available since SDL 3.2.0.
 *
@@ -18968,7 +19069,7 @@ SDL_GL_SwapWindow :: (window: *SDL_Window) -> bool #foreign libsdl3;
 * \returns true on success or false on failure; call SDL_GetError() for more
 *          information.
 *
-* \threadsafety This function should only be called on the main thread.
+* \threadsafety It is safe to call this function from any thread.
 *
 * \since This function is available since SDL 3.2.0.
 *
@@ -19018,8 +19119,8 @@ SDL_DialogFileFilter :: struct {
 * when the callback returns.
 *
 * The filter argument is the index of the filter that was selected, or -1 if
-* no filter was selected or if the platform or method doesn't support
-* fetching the selected filter.
+* no filter was selected, the dialog was canceled, or if the platform or
+* method doesn't support fetching the selected filter.
 *
 * In Android, the `filelist` are `content://` URIs. They should be opened
 * using SDL_IOFromFile() with appropriate modes. This applies both to open
@@ -19074,7 +19175,11 @@ SDL_DialogFileCallback :: #type (userdata: *void, filelist: **u8, filter: s32) -
 *                least until the callback is invoked.
 * \param nfilters the number of filters. Ignored if filters is NULL.
 * \param default_location the default folder or file to start the dialog at,
-*                         may be NULL. Not all platforms support this option.
+*                         may be NULL to use the platform default. A location
+*                         ending in a path separator is a folder; otherwise
+*                         the dialog starts in the folder before the last
+*                         separator, with the rest as the default file name.
+*                         Not all platforms support this option.
 * \param allow_many if non-zero, the user will be allowed to select multiple
 *                   entries. Not all platforms support this option.
 *
@@ -19125,7 +19230,11 @@ SDL_ShowOpenFileDialog :: (callback: SDL_DialogFileCallback, userdata: *void, wi
 *                valid at least until the callback is invoked.
 * \param nfilters the number of filters. Ignored if filters is NULL.
 * \param default_location the default folder or file to start the dialog at,
-*                         may be NULL. Not all platforms support this option.
+*                         may be NULL to use the platform default. A location
+*                         ending in a path separator is a folder; otherwise
+*                         the dialog starts in the folder before the last
+*                         separator, with the rest as the default file name.
+*                         Not all platforms support this option.
 *
 * \threadsafety This function should be called only from the main thread. The
 *               callback may be invoked from the same thread or from a
@@ -19168,8 +19277,9 @@ SDL_ShowSaveFileDialog :: (callback: SDL_DialogFileCallback, userdata: *void, wi
 *                 it will be invoked.
 * \param window the window that the dialog should be modal for, may be NULL.
 *               Not all platforms support this option.
-* \param default_location the default folder or file to start the dialog at,
-*                         may be NULL. Not all platforms support this option.
+* \param default_location the default folder to start the dialog at, may be
+*                         NULL to use the platform default. Not all platforms
+*                         support this option.
 * \param allow_many if non-zero, the user will be allowed to select multiple
 *                   entries. Not all platforms support this option.
 *
@@ -19221,7 +19331,10 @@ SDL_FileDialogType :: enum u32 {
 * - `SDL_PROP_FILE_DIALOG_WINDOW_POINTER`: the window that the dialog should
 *   be modal for.
 * - `SDL_PROP_FILE_DIALOG_LOCATION_STRING`: the default folder or file to
-*   start the dialog at.
+*   start the dialog at. A location ending in a path separator is a folder;
+*   otherwise the dialog starts in the folder before the last separator, with
+*   the rest as the default file name. For SDL_FILEDIALOG_OPENFOLDER, the
+*   location is always a folder.
 * - `SDL_PROP_FILE_DIALOG_MANY_BOOLEAN`: true to allow the user to select
 *   more than one entry.
 * - `SDL_PROP_FILE_DIALOG_TITLE_STRING`: the title for the dialog.
@@ -20896,7 +21009,8 @@ SDL_GamepadType :: enum u32 {
     NINTENDO_SWITCH_JOYCON_RIGHT :: 9;
     NINTENDO_SWITCH_JOYCON_PAIR  :: 10;
     GAMECUBE                     :: 11;
-    COUNT                        :: 12;
+    STEAM                        :: 12;
+    COUNT                        :: 13;
 
     SDL_GAMEPAD_TYPE_UNKNOWN                      :: UNKNOWN;
     SDL_GAMEPAD_TYPE_STANDARD                     :: STANDARD;
@@ -20910,6 +21024,7 @@ SDL_GamepadType :: enum u32 {
     SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_RIGHT :: NINTENDO_SWITCH_JOYCON_RIGHT;
     SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_PAIR  :: NINTENDO_SWITCH_JOYCON_PAIR;
     SDL_GAMEPAD_TYPE_GAMECUBE                     :: GAMECUBE;
+    SDL_GAMEPAD_TYPE_STEAM                        :: STEAM;
     SDL_GAMEPAD_TYPE_COUNT                        :: COUNT;
 }
 
@@ -21103,30 +21218,29 @@ SDL_GamepadBindingType :: enum u32 {
 */
 SDL_GamepadBinding :: struct {
     input_type:  SDL_GamepadBindingType;
-    input:       union {
-        button: s32;
-
-        axis:   struct {
+    input:       struct {
+        axis: struct {
             axis:     s32;
             axis_min: s32;
             axis_max: s32;
-        };
+        }; // largest member, moved to the start of the struct/union to support #overlay.
 
-        hat:    struct {
+        #overlay (axis) button: s32;
+        #overlay (axis) hat:    struct {
             hat:      s32;
             hat_mask: s32;
         };
     };
 
     output_type: SDL_GamepadBindingType;
-    output:      union {
-        button: SDL_GamepadButton;
-
-        axis:   struct {
+    output:      struct {
+        axis: struct {
             axis:     SDL_GamepadAxis;
             axis_min: s32;
             axis_max: s32;
-        };
+        }; // largest member, moved to the start of the struct/union to support #overlay.
+
+        #overlay (axis) button: SDL_GamepadButton;
     };
 }
 
@@ -22662,6 +22776,7 @@ SDL_Scancode :: enum u32 {
     CLEARAGAIN           :: 162;
     CRSEL                :: 163;
     EXSEL                :: 164;
+    FRONT                :: 165;
 
     KP_00                :: 176;
     KP_000               :: 177;
@@ -22945,6 +23060,7 @@ SDL_Scancode :: enum u32 {
     SDL_SCANCODE_CLEARAGAIN           :: CLEARAGAIN;
     SDL_SCANCODE_CRSEL                :: CRSEL;
     SDL_SCANCODE_EXSEL                :: EXSEL;
+    SDL_SCANCODE_FRONT                :: FRONT;
 
     SDL_SCANCODE_KP_00                :: KP_00;
     SDL_SCANCODE_KP_000               :: KP_000;
@@ -23175,6 +23291,13 @@ SDL_GetKeyboardFocus :: () -> *SDL_Window #foreign libsdl3;
 *
 * Note: This function doesn't take into account whether shift has been
 * pressed or not.
+*
+* Note that this function is "thread safe," in that calling it from two
+* threads at once will return the same array and that it won't be reallocated
+* or free'd without warning, as more events arrive, the contents of this
+* array may change without warning or any sort of thread synchronization. For
+* apps that need precision, it is better to use the key events in the SDL
+* event queue.
 *
 * \param numkeys if non-NULL, receives the length of the returned array.
 * \returns a pointer to an array of key states.
@@ -25053,7 +25176,7 @@ SDL_MouseMotionEvent :: struct {
     reserved:  Uint32;
     timestamp: Uint64; /**< In nanoseconds, populated using SDL_GetTicksNS() */
     windowID:  SDL_WindowID; /**< The window with mouse focus, if any */
-    which:     SDL_MouseID; /**< The mouse instance id in relative mode, SDL_TOUCH_MOUSEID for touch events, or 0 */
+    which:     SDL_MouseID; /**< The mouse instance id in relative mode, SDL_TOUCH_MOUSEID for touch events, SDL_PEN_MOUSEID for pen events, or 0 */
     state:     SDL_MouseButtonFlags; /**< The current button state */
     x:         float; /**< X coordinate, relative to window */
     y:         float; /**< Y coordinate, relative to window */
@@ -25401,11 +25524,13 @@ SDL_PinchFingerEvent :: struct {
 * \since This struct is available since SDL 3.2.0.
 */
 SDL_PenProximityEvent :: struct {
-    type:      SDL_EventType; /**< SDL_EVENT_PEN_PROXIMITY_IN or SDL_EVENT_PEN_PROXIMITY_OUT */
-    reserved:  Uint32;
-    timestamp: Uint64; /**< In nanoseconds, populated using SDL_GetTicksNS() */
-    windowID:  SDL_WindowID; /**< The window with pen focus, if any */
-    which:     SDL_PenID; /**< The pen instance id */
+    type:        SDL_EventType; /**< SDL_EVENT_PEN_PROXIMITY_IN or SDL_EVENT_PEN_PROXIMITY_OUT */
+    reserved:    Uint32;
+    timestamp:   Uint64; /**< In nanoseconds, populated using SDL_GetTicksNS() */
+    windowID:    SDL_WindowID; /**< The window with pen focus, if any */
+    which:       SDL_PenID; /**< The pen instance id */
+    pen_state:   SDL_PenInputFlags; /**< Complete pen input state at time of event (added in 3.4.16). */
+    device_type: SDL_PenDeviceType; /**< the device type of the pen, if known (added in 3.4.18). */
 }
 
 /**
@@ -25420,14 +25545,15 @@ SDL_PenProximityEvent :: struct {
 * \since This struct is available since SDL 3.2.0.
 */
 SDL_PenMotionEvent :: struct {
-    type:      SDL_EventType; /**< SDL_EVENT_PEN_MOTION */
-    reserved:  Uint32;
-    timestamp: Uint64; /**< In nanoseconds, populated using SDL_GetTicksNS() */
-    windowID:  SDL_WindowID; /**< The window with pen focus, if any */
-    which:     SDL_PenID; /**< The pen instance id */
-    pen_state: SDL_PenInputFlags; /**< Complete pen input state at time of event */
-    x:         float; /**< X coordinate, relative to window */
-    y:         float; /**< Y coordinate, relative to window */
+    type:        SDL_EventType; /**< SDL_EVENT_PEN_MOTION */
+    reserved:    Uint32;
+    timestamp:   Uint64; /**< In nanoseconds, populated using SDL_GetTicksNS() */
+    windowID:    SDL_WindowID; /**< The window with pen focus, if any */
+    which:       SDL_PenID; /**< The pen instance id */
+    pen_state:   SDL_PenInputFlags; /**< Complete pen input state at time of event */
+    x:           float; /**< X coordinate, relative to window */
+    y:           float; /**< Y coordinate, relative to window */
+    device_type: SDL_PenDeviceType; /**< the device type of the pen, if known (added in 3.4.18). */
 }
 
 /**
@@ -25439,16 +25565,17 @@ SDL_PenMotionEvent :: struct {
 * \since This struct is available since SDL 3.2.0.
 */
 SDL_PenTouchEvent :: struct {
-    type:      SDL_EventType; /**< SDL_EVENT_PEN_DOWN or SDL_EVENT_PEN_UP */
-    reserved:  Uint32;
-    timestamp: Uint64; /**< In nanoseconds, populated using SDL_GetTicksNS() */
-    windowID:  SDL_WindowID; /**< The window with pen focus, if any */
-    which:     SDL_PenID; /**< The pen instance id */
-    pen_state: SDL_PenInputFlags; /**< Complete pen input state at time of event */
-    x:         float; /**< X coordinate, relative to window */
-    y:         float; /**< Y coordinate, relative to window */
-    eraser:    bool; /**< true if eraser end is used (not all pens support this). */
-    down:      bool; /**< true if the pen is touching or false if the pen is lifted off */
+    type:        SDL_EventType; /**< SDL_EVENT_PEN_DOWN or SDL_EVENT_PEN_UP */
+    reserved:    Uint32;
+    timestamp:   Uint64; /**< In nanoseconds, populated using SDL_GetTicksNS() */
+    windowID:    SDL_WindowID; /**< The window with pen focus, if any */
+    which:       SDL_PenID; /**< The pen instance id */
+    pen_state:   SDL_PenInputFlags; /**< Complete pen input state at time of event */
+    x:           float; /**< X coordinate, relative to window */
+    y:           float; /**< Y coordinate, relative to window */
+    eraser:      bool; /**< true if eraser end is used (not all pens support this). */
+    down:        bool; /**< true if the pen is touching or false if the pen is lifted off */
+    device_type: SDL_PenDeviceType; /**< the device type of the pen, if known (added in 3.4.18). */
 }
 
 /**
@@ -25460,16 +25587,17 @@ SDL_PenTouchEvent :: struct {
 * \since This struct is available since SDL 3.2.0.
 */
 SDL_PenButtonEvent :: struct {
-    type:      SDL_EventType; /**< SDL_EVENT_PEN_BUTTON_DOWN or SDL_EVENT_PEN_BUTTON_UP */
-    reserved:  Uint32;
-    timestamp: Uint64; /**< In nanoseconds, populated using SDL_GetTicksNS() */
-    windowID:  SDL_WindowID; /**< The window with mouse focus, if any */
-    which:     SDL_PenID; /**< The pen instance id */
-    pen_state: SDL_PenInputFlags; /**< Complete pen input state at time of event */
-    x:         float; /**< X coordinate, relative to window */
-    y:         float; /**< Y coordinate, relative to window */
-    button:    Uint8; /**< The pen button index (first button is 1). */
-    down:      bool; /**< true if the button is pressed */
+    type:        SDL_EventType; /**< SDL_EVENT_PEN_BUTTON_DOWN or SDL_EVENT_PEN_BUTTON_UP */
+    reserved:    Uint32;
+    timestamp:   Uint64; /**< In nanoseconds, populated using SDL_GetTicksNS() */
+    windowID:    SDL_WindowID; /**< The window with mouse focus, if any */
+    which:       SDL_PenID; /**< The pen instance id */
+    pen_state:   SDL_PenInputFlags; /**< Complete pen input state at time of event */
+    x:           float; /**< X coordinate, relative to window */
+    y:           float; /**< Y coordinate, relative to window */
+    button:      Uint8; /**< The pen button index (first button is 1). */
+    down:        bool; /**< true if the button is pressed */
+    device_type: SDL_PenDeviceType; /**< the device type of the pen, if known (added in 3.4.18). */
 }
 
 /**
@@ -25481,16 +25609,17 @@ SDL_PenButtonEvent :: struct {
 * \since This struct is available since SDL 3.2.0.
 */
 SDL_PenAxisEvent :: struct {
-    type:      SDL_EventType; /**< SDL_EVENT_PEN_AXIS */
-    reserved:  Uint32;
-    timestamp: Uint64; /**< In nanoseconds, populated using SDL_GetTicksNS() */
-    windowID:  SDL_WindowID; /**< The window with pen focus, if any */
-    which:     SDL_PenID; /**< The pen instance id */
-    pen_state: SDL_PenInputFlags; /**< Complete pen input state at time of event */
-    x:         float; /**< X coordinate, relative to window */
-    y:         float; /**< Y coordinate, relative to window */
-    axis:      SDL_PenAxis; /**< Axis that has changed */
-    value:     float; /**< New value of axis */
+    type:        SDL_EventType; /**< SDL_EVENT_PEN_AXIS */
+    reserved:    Uint32;
+    timestamp:   Uint64; /**< In nanoseconds, populated using SDL_GetTicksNS() */
+    windowID:    SDL_WindowID; /**< The window with pen focus, if any */
+    which:       SDL_PenID; /**< The pen instance id */
+    pen_state:   SDL_PenInputFlags; /**< Complete pen input state at time of event */
+    x:           float; /**< X coordinate, relative to window */
+    y:           float; /**< Y coordinate, relative to window */
+    axis:        SDL_PenAxis; /**< Axis that has changed */
+    value:       float; /**< New value of axis */
+    device_type: SDL_PenDeviceType; /**< the device type of the pen, if known (added in 3.4.18). */
 }
 
 /**
@@ -25579,61 +25708,49 @@ SDL_UserEvent :: struct {
 *
 * \since This struct is available since SDL 3.2.0.
 */
-SDL_Event :: union {
-    type:            SDL_EventType; /**< Event type, shared with all events, Uint32 to cover user events which are not in the SDL_EventType enumeration */
-    common:          SDL_CommonEvent; /**< Common event data */
-    display:         SDL_DisplayEvent; /**< Display event data */
-    window:          SDL_WindowEvent; /**< Window event data */
-    kdevice:         SDL_KeyboardDeviceEvent; /**< Keyboard device change event data */
-    key:             SDL_KeyboardEvent; /**< Keyboard event data */
-    edit:            SDL_TextEditingEvent; /**< Text editing event data */
-    edit_candidates: SDL_TextEditingCandidatesEvent; /**< Text editing candidates event data */
-    text:            SDL_TextInputEvent; /**< Text input event data */
-    mdevice:         SDL_MouseDeviceEvent; /**< Mouse device change event data */
-    motion:          SDL_MouseMotionEvent; /**< Mouse motion event data */
-    button:          SDL_MouseButtonEvent; /**< Mouse button event data */
-    wheel:           SDL_MouseWheelEvent; /**< Mouse wheel event data */
-    jdevice:         SDL_JoyDeviceEvent; /**< Joystick device change event data */
-    jaxis:           SDL_JoyAxisEvent; /**< Joystick axis event data */
-    jball:           SDL_JoyBallEvent; /**< Joystick ball event data */
-    jhat:            SDL_JoyHatEvent; /**< Joystick hat event data */
-    jbutton:         SDL_JoyButtonEvent; /**< Joystick button event data */
-    jbattery:        SDL_JoyBatteryEvent; /**< Joystick battery event data */
-    gdevice:         SDL_GamepadDeviceEvent; /**< Gamepad device event data */
-    gaxis:           SDL_GamepadAxisEvent; /**< Gamepad axis event data */
-    gbutton:         SDL_GamepadButtonEvent; /**< Gamepad button event data */
-    gtouchpad:       SDL_GamepadTouchpadEvent; /**< Gamepad touchpad event data */
-    gsensor:         SDL_GamepadSensorEvent; /**< Gamepad sensor event data */
-    adevice:         SDL_AudioDeviceEvent; /**< Audio device event data */
-    cdevice:         SDL_CameraDeviceEvent; /**< Camera device event data */
-    sensor:          SDL_SensorEvent; /**< Sensor event data */
-    quit:            SDL_QuitEvent; /**< Quit request event data */
-    user:            SDL_UserEvent; /**< Custom event data */
-    tfinger:         SDL_TouchFingerEvent; /**< Touch finger event data */
-    pinch:           SDL_PinchFingerEvent; /**< Pinch event data */
-    pproximity:      SDL_PenProximityEvent; /**< Pen proximity event data */
-    ptouch:          SDL_PenTouchEvent; /**< Pen tip touching event data */
-    pmotion:         SDL_PenMotionEvent; /**< Pen motion event data */
-    pbutton:         SDL_PenButtonEvent; /**< Pen button event data */
-    paxis:           SDL_PenAxisEvent; /**< Pen axis event data */
-    render:          SDL_RenderEvent; /**< Render event data */
-    drop:            SDL_DropEvent; /**< Drag and drop event data */
-    clipboard:       SDL_ClipboardEvent; /**< Clipboard event data */
+SDL_Event :: struct {
+    // largest member, moved to the start of the struct/union to support #overlay.
+    padding: [128] Uint8;
 
-    /* This is necessary for ABI compatibility between Visual C++ and GCC.
-    Visual C++ will respect the push pack pragma and use 52 bytes (size of
-    SDL_TextEditingEvent, the largest structure for 32-bit and 64-bit
-    architectures) for this union, and GCC will use the alignment of the
-    largest datatype within the union, which is 8 bytes on 64-bit
-    architectures.
-    
-    So... we'll add padding to force the size to be the same for both.
-    
-    On architectures where pointers are 16 bytes, this needs rounding up to
-    the next multiple of 16, 64, and on architectures where pointers are
-    even larger the size of SDL_UserEvent will dominate as being 3 pointers.
-    */
-    padding:         [128] Uint8;
+    #overlay (padding) type:            SDL_EventType; /**< Event type, shared with all events, Uint32 to cover user events which are not in the SDL_EventType enumeration */
+    #overlay (padding) common:          SDL_CommonEvent; /**< Common event data */
+    #overlay (padding) display:         SDL_DisplayEvent; /**< Display event data */
+    #overlay (padding) window:          SDL_WindowEvent; /**< Window event data */
+    #overlay (padding) kdevice:         SDL_KeyboardDeviceEvent; /**< Keyboard device change event data */
+    #overlay (padding) key:             SDL_KeyboardEvent; /**< Keyboard event data */
+    #overlay (padding) edit:            SDL_TextEditingEvent; /**< Text editing event data */
+    #overlay (padding) edit_candidates: SDL_TextEditingCandidatesEvent; /**< Text editing candidates event data */
+    #overlay (padding) text:            SDL_TextInputEvent; /**< Text input event data */
+    #overlay (padding) mdevice:         SDL_MouseDeviceEvent; /**< Mouse device change event data */
+    #overlay (padding) motion:          SDL_MouseMotionEvent; /**< Mouse motion event data */
+    #overlay (padding) button:          SDL_MouseButtonEvent; /**< Mouse button event data */
+    #overlay (padding) wheel:           SDL_MouseWheelEvent; /**< Mouse wheel event data */
+    #overlay (padding) jdevice:         SDL_JoyDeviceEvent; /**< Joystick device change event data */
+    #overlay (padding) jaxis:           SDL_JoyAxisEvent; /**< Joystick axis event data */
+    #overlay (padding) jball:           SDL_JoyBallEvent; /**< Joystick ball event data */
+    #overlay (padding) jhat:            SDL_JoyHatEvent; /**< Joystick hat event data */
+    #overlay (padding) jbutton:         SDL_JoyButtonEvent; /**< Joystick button event data */
+    #overlay (padding) jbattery:        SDL_JoyBatteryEvent; /**< Joystick battery event data */
+    #overlay (padding) gdevice:         SDL_GamepadDeviceEvent; /**< Gamepad device event data */
+    #overlay (padding) gaxis:           SDL_GamepadAxisEvent; /**< Gamepad axis event data */
+    #overlay (padding) gbutton:         SDL_GamepadButtonEvent; /**< Gamepad button event data */
+    #overlay (padding) gtouchpad:       SDL_GamepadTouchpadEvent; /**< Gamepad touchpad event data */
+    #overlay (padding) gsensor:         SDL_GamepadSensorEvent; /**< Gamepad sensor event data */
+    #overlay (padding) adevice:         SDL_AudioDeviceEvent; /**< Audio device event data */
+    #overlay (padding) cdevice:         SDL_CameraDeviceEvent; /**< Camera device event data */
+    #overlay (padding) sensor:          SDL_SensorEvent; /**< Sensor event data */
+    #overlay (padding) quit:            SDL_QuitEvent; /**< Quit request event data */
+    #overlay (padding) user:            SDL_UserEvent; /**< Custom event data */
+    #overlay (padding) tfinger:         SDL_TouchFingerEvent; /**< Touch finger event data */
+    #overlay (padding) pinch:           SDL_PinchFingerEvent; /**< Pinch event data */
+    #overlay (padding) pproximity:      SDL_PenProximityEvent; /**< Pen proximity event data */
+    #overlay (padding) ptouch:          SDL_PenTouchEvent; /**< Pen tip touching event data */
+    #overlay (padding) pmotion:         SDL_PenMotionEvent; /**< Pen motion event data */
+    #overlay (padding) pbutton:         SDL_PenButtonEvent; /**< Pen button event data */
+    #overlay (padding) paxis:           SDL_PenAxisEvent; /**< Pen axis event data */
+    #overlay (padding) render:          SDL_RenderEvent; /**< Render event data */
+    #overlay (padding) drop:            SDL_DropEvent; /**< Drag and drop event data */
+    #overlay (padding) clipboard:       SDL_ClipboardEvent; /**< Clipboard event data */
 }
 
 /**
@@ -27127,8 +27244,8 @@ SDL_GPUTextureFormat :: enum u32 {
 /**
 * Specifies how a texture is intended to be used by the client.
 *
-* A texture must have at least one usage flag. Note that some usage flag
-* combinations are invalid.
+* A texture must have at least one usage flag.
+* Note that combining SAMPLER with STORAGE_READ flags is invalid.
 *
 * With regards to compute storage usage, READ | WRITE means that you can have
 * shader A that only writes into the texture and shader B that only reads
@@ -27216,8 +27333,10 @@ SDL_GPUCubeMapFace :: enum u32 {
 /**
 * Specifies how a buffer is intended to be used by the client.
 *
-* A buffer must have at least one usage flag. Note that some usage flag
-* combinations are invalid.
+* A buffer must have at least one usage flag.
+*
+* If a buffer has multiple read usages, this may lead to a performance penalty
+* due to more conservative memory barriers, but it also may not necessarily affect the performance.
 *
 * Unlike textures, READ | WRITE can be used for simultaneous read-write
 * usage. The same data synchronization concerns as textures apply.
@@ -27731,6 +27850,7 @@ SDL_GPUViewport :: struct {
 *
 * \sa SDL_UploadToGPUTexture
 * \sa SDL_DownloadFromGPUTexture
+* \sa SDL_GPUTransferBuffer
 */
 SDL_GPUTextureTransferInfo :: struct {
     transfer_buffer: *SDL_GPUTransferBuffer; /**< The transfer buffer used in the transfer operation. */
@@ -27748,6 +27868,7 @@ SDL_GPUTextureTransferInfo :: struct {
 *
 * \sa SDL_UploadToGPUBuffer
 * \sa SDL_DownloadFromGPUBuffer
+* \sa SDL_GPUTransferBuffer
 */
 SDL_GPUTransferBufferLocation :: struct {
     transfer_buffer: *SDL_GPUTransferBuffer; /**< The transfer buffer used in the transfer operation. */
@@ -27762,6 +27883,7 @@ SDL_GPUTransferBufferLocation :: struct {
 * \since This struct is available since SDL 3.2.0.
 *
 * \sa SDL_CopyGPUTextureToTexture
+* \sa SDL_GPUTexture
 */
 SDL_GPUTextureLocation :: struct {
     texture:   *SDL_GPUTexture; /**< The texture used in the copy operation. */
@@ -27782,6 +27904,7 @@ SDL_GPUTextureLocation :: struct {
 * \sa SDL_UploadToGPUTexture
 * \sa SDL_DownloadFromGPUTexture
 * \sa SDL_CreateGPUTexture
+* \sa SDL_GPUTexture
 */
 SDL_GPUTextureRegion :: struct {
     texture:   *SDL_GPUTexture; /**< The texture used in the copy operation. */
@@ -27801,6 +27924,7 @@ SDL_GPUTextureRegion :: struct {
 * \since This struct is available since SDL 3.2.0.
 *
 * \sa SDL_BlitGPUTexture
+* \sa SDL_GPUTexture
 */
 SDL_GPUBlitRegion :: struct {
     texture:              *SDL_GPUTexture; /**< The texture. */
@@ -28012,6 +28136,7 @@ SDL_GPUStencilOpState :: struct {
 *
 * \since This struct is available since SDL 3.2.0.
 *
+* \sa SDL_SetGPUBlendConstants
 * \sa SDL_GPUColorTargetDescription
 * \sa SDL_GPUBlendFactor
 * \sa SDL_GPUBlendOp
@@ -28386,6 +28511,11 @@ SDL_GPUDepthStencilTargetInfo :: struct {
 * \since This struct is available since SDL 3.2.0.
 *
 * \sa SDL_BlitGPUTexture
+* \sa SDL_GPUBlitRegion
+* \sa SDL_GPULoadOp
+* \sa SDL_FColor
+* \sa SDL_FlipMode
+* \sa SDL_GPUFilter
 */
 SDL_GPUBlitInfo :: struct {
     source:      SDL_GPUBlitRegion; /**< The source region for the blit. */
@@ -29516,6 +29646,9 @@ SDL_BindGPUIndexBuffer :: (render_pass: *SDL_GPURenderPass, binding: *SDL_GPUBuf
 *
 * The textures must have been created with SDL_GPU_TEXTUREUSAGE_SAMPLER.
 *
+* The textures being bound must have a matching type declared in the shader
+* (2D, 3D, etc.). Multisample textures are not allowed.
+*
 * Be sure your shader is set up according to the requirements documented in
 * SDL_CreateGPUShader().
 *
@@ -29537,6 +29670,9 @@ SDL_BindGPUVertexSamplers :: (render_pass: *SDL_GPURenderPass, first_slot: Uint3
 *
 * These textures must have been created with
 * SDL_GPU_TEXTUREUSAGE_GRAPHICS_STORAGE_READ.
+*
+* The textures being bound must have a matching type declared in the shader
+* (2D, 3D, 2DMS, etc.)
 *
 * Be sure your shader is set up according to the requirements documented in
 * SDL_CreateGPUShader().
@@ -29577,6 +29713,9 @@ SDL_BindGPUVertexStorageBuffers :: (render_pass: *SDL_GPURenderPass, first_slot:
 *
 * The textures must have been created with SDL_GPU_TEXTUREUSAGE_SAMPLER.
 *
+* The textures being bound must have a matching type declared in the shader
+* (2D, 3D, etc.). Multisample textures are not allowed.
+*
 * Be sure your shader is set up according to the requirements documented in
 * SDL_CreateGPUShader().
 *
@@ -29598,6 +29737,9 @@ SDL_BindGPUFragmentSamplers :: (render_pass: *SDL_GPURenderPass, first_slot: Uin
 *
 * These textures must have been created with
 * SDL_GPU_TEXTUREUSAGE_GRAPHICS_STORAGE_READ.
+*
+* The textures being bound must have a matching type declared in the shader
+* (2D, 3D, 2DMS, etc.)
 *
 * Be sure your shader is set up according to the requirements documented in
 * SDL_CreateGPUShader().
@@ -29782,6 +29924,9 @@ SDL_BindGPUComputePipeline :: (compute_pass: *SDL_GPUComputePass, compute_pipeli
 *
 * The textures must have been created with SDL_GPU_TEXTUREUSAGE_SAMPLER.
 *
+* The textures being bound must have a matching type declared in the shader
+* (2D, 3D, etc.). Multisample textures are not allowed.
+*
 * Be sure your shader is set up according to the requirements documented in
 * SDL_CreateGPUComputePipeline().
 *
@@ -29803,6 +29948,9 @@ SDL_BindGPUComputeSamplers :: (compute_pass: *SDL_GPUComputePass, first_slot: Ui
 *
 * These textures must have been created with
 * SDL_GPU_TEXTUREUSAGE_COMPUTE_STORAGE_READ.
+*
+* The textures being bound must have a matching type declared in the shader
+* (2D, 3D, 2DMS, etc.)
 *
 * Be sure your shader is set up according to the requirements documented in
 * SDL_CreateGPUComputePipeline().
@@ -30990,14 +31138,15 @@ SDL_HapticCustom :: struct {
 * \sa SDL_HapticLeftRight
 * \sa SDL_HapticCustom
 */
-SDL_HapticEffect :: union {
-    type:      SDL_HapticEffectType; /**< Effect type. */
-    constant:  SDL_HapticConstant; /**< Constant effect. */
-    periodic:  SDL_HapticPeriodic; /**< Periodic effect. */
-    condition: SDL_HapticCondition; /**< Condition effect. */
-    ramp:      SDL_HapticRamp; /**< Ramp effect. */
-    leftright: SDL_HapticLeftRight; /**< Left/Right effect. */
-    custom:    SDL_HapticCustom; /**< Custom effect. */
+SDL_HapticEffect :: struct {
+    condition: SDL_HapticCondition; // largest member, moved to the start of the struct/union to support #overlay. /**< Condition effect. */
+
+    #overlay (condition) type:      SDL_HapticEffectType; /**< Effect type. */
+    #overlay (condition) constant:  SDL_HapticConstant; /**< Constant effect. */
+    #overlay (condition) periodic:  SDL_HapticPeriodic; /**< Periodic effect. */
+    #overlay (condition) ramp:      SDL_HapticRamp; /**< Ramp effect. */
+    #overlay (condition) leftright: SDL_HapticLeftRight; /**< Left/Right effect. */
+    #overlay (condition) custom:    SDL_HapticCustom; /**< Custom effect. */
 }
 
 /**
@@ -32522,8 +32671,9 @@ SDL_SetAppMetadata :: (appname: *u8, appversion: *u8, appidentifier: *u8) -> boo
 * - `SDL_PROP_APP_METADATA_NAME_STRING`: The human-readable name of the
 *   application, like "My Game 2: Bad Guy's Revenge!". This will show up
 *   anywhere the OS shows the name of the application separately from window
-*   titles, such as volume control applets, etc. This defaults to "SDL
-*   Application".
+*   titles, such as volume control applets, etc. If not provided by the app,
+*   SDL will attempt to pick a reasonable default (the app's binary's name
+*   if the platform can provide it, or "SDL Application" if all else fails).
 * - `SDL_PROP_APP_METADATA_VERSION_STRING`: The version of the app that is
 *   running; there are no rules on format, so "1.0.3beta2" and "April 22nd,
 *   2024" and a git hash are all valid options. This has no default.
@@ -34163,7 +34313,7 @@ SDL_GetGPURendererDevice :: (renderer: *SDL_Renderer) -> *SDL_GPUDevice #foreign
 /**
 * Create a 2D software rendering context for a surface.
 *
-* Two other API which can be used to create SDL_Renderer:
+* Two other APIs which can be used to create SDL_Renderer:
 * SDL_CreateRenderer() and SDL_CreateWindowAndRenderer(). These can _also_
 * create a software renderer, but they are intended to be used with an
 * SDL_Window as the final destination and not an SDL_Surface.
@@ -34893,6 +35043,8 @@ SDL_GetTextureAlphaModFloat :: (texture: *SDL_Texture, alpha: *float) -> bool #f
 /**
 * Set the blend mode for a texture, used by SDL_RenderTexture().
 *
+* This blend mode is used for any drawing that involves this texture.
+*
 * If the blend mode is not supported, the closest supported mode is chosen
 * and this function returns false.
 *
@@ -34906,6 +35058,7 @@ SDL_GetTextureAlphaModFloat :: (texture: *SDL_Texture, alpha: *float) -> bool #f
 * \since This function is available since SDL 3.2.0.
 *
 * \sa SDL_GetTextureBlendMode
+* \sa SDL_SetRenderDrawBlendMode
 */
 SDL_SetTextureBlendMode :: (texture: *SDL_Texture, blendMode: SDL_BlendMode) -> bool #foreign libsdl3;
 
@@ -35717,7 +35870,9 @@ SDL_SetRenderColorScale :: (renderer: *SDL_Renderer, scale: float) -> bool #fore
 SDL_GetRenderColorScale :: (renderer: *SDL_Renderer, scale: *float) -> bool #foreign libsdl3;
 
 /**
-* Set the blend mode used for drawing operations (Fill and Line).
+* Set the blend mode used for drawing operations.
+*
+* This blend mode is used for any drawing that doesn't involve textures.
 *
 * If the blend mode is not supported, the closest supported mode is chosen.
 *
@@ -35731,6 +35886,7 @@ SDL_GetRenderColorScale :: (renderer: *SDL_Renderer, scale: *float) -> bool #for
 * \since This function is available since SDL 3.2.0.
 *
 * \sa SDL_GetRenderDrawBlendMode
+* \sa SDL_SetTextureBlendMode
 */
 SDL_SetRenderDrawBlendMode :: (renderer: *SDL_Renderer, blendMode: SDL_BlendMode) -> bool #foreign libsdl3;
 
@@ -37052,7 +37208,7 @@ SDL_GetStorageSpaceRemaining :: (storage: *SDL_Storage) -> Uint64 #foreign libsd
 */
 SDL_GlobStorageDirectory :: (storage: *SDL_Storage, path: *u8, pattern: *u8, flags: SDL_GlobFlags, count: *s32) -> **u8 #foreign libsdl3;
 
-_XEvent :: union {}
+_XEvent :: struct {}
 /* this is defined in Xlib's headers, just need a simple declaration here. */
 XEvent :: _XEvent;
 
